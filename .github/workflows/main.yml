@@ -2,8 +2,27 @@ name: Daily Health News Slack Bot
 
 on:
   schedule:
-    - cron: '30 0 * * 1-5'  # UTC 00:30 = KST 09:30, 월~금
+    # 예비 예약이다. 정시 발송은 모아담다 애널리틱스 서버가 평일 10:30(KST)에 workflow_dispatch 로 깨운다.
+    # 깃허브 예약은 매일 3~10시간 늦게 돈다(2026-03~11 실행 164건 실측, 제시각 0일) —
+    # 서버가 못 깨운 날에만 늦게라도 보내는 용도. 10:30 으로 맞춰 둬 서버 호출보다 먼저 돌 일은 없다.
+    - cron: '30 1 * * 1-5'  # UTC 01:30 = KST 10:30, 월~금
   workflow_dispatch:
+    inputs:
+      force:
+        description: '오늘 이미 보냈어도 다시 보내기'
+        type: boolean
+        default: false
+
+# 하루에 여러 번 깨워져도(서버·예비 예약·손) 한 번에 하나만 돈다.
+# 깃허브는 "도는 것 1개 + 기다리는 것 1개"만 두고, 기다리는 중에 또 오면 앞서 기다리던 것을 취소한다.
+# 어느 경우든 뒤에 도는 실행은 아래 "오늘 이미 보냈나" 확인에서 걸러진다 → 슬랙엔 하루 한 번.
+concurrency:
+  group: daily-health-news
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read   # 오늘 실행 기록 조회용
 
 jobs:
   run-bot:
@@ -12,16 +31,28 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # 뒤 단계(pip·main.py)가 깃허브 자동 열쇠를 읽지 못하게
+
+      - name: Skip if already sent today (KST)
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: bash scripts/sent_today.sh
 
       - name: Set up Python 3.11
+        if: steps.guard.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Install dependencies
+        if: steps.guard.outputs.skip != 'true'
         run: pip install -r requirements.txt
 
       - name: Run bot
+        if: steps.guard.outputs.skip != 'true'
         env:
           TIMEZONE: Asia/Seoul
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
